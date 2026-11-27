@@ -6,6 +6,22 @@ export const PEAK_WINDOWS_UTC = [[1, 4], [6, 10]];
 const HOUR_MS = 60 * 60 * 1000;
 const DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+// Peak windows belong to DeepSeek's price list and stay in UTC. Everything
+// the user sees — days, weekdays, clocks — is rendered in Poland's time zone.
+export const LOCAL_TIME_ZONE = 'Europe/Warsaw';
+export const UI_LOCALE = 'pl-PL';
+
+const WARSAW_PARTS = new Intl.DateTimeFormat('en-GB', {
+  timeZone: LOCAL_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
 const BEIJING_DATE = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai',
   year: 'numeric',
@@ -17,6 +33,54 @@ const EMPTY_OFF_DAYS = new Set();
 
 function pad2(value) {
   return String(value).padStart(2, '0');
+}
+
+/** Wall-clock components in Europe/Warsaw for a UTC instant. */
+function localParts(ms) {
+  const parts = WARSAW_PARTS.formatToParts(new Date(ms));
+  const values = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') values[part.type] = part.value;
+  }
+  return {
+    year: Number(values.year),
+    month: Number(values.month),
+    day: Number(values.day),
+    hour: Number(values.hour),
+    minute: Number(values.minute),
+    second: Number(values.second),
+  };
+}
+
+function zoneOffsetAt(ms) {
+  const parts = localParts(ms);
+  const asUtc = Date.UTC(
+    parts.year, parts.month - 1, parts.day,
+    parts.hour, parts.minute, parts.second,
+  );
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+/**
+ * UTC instant of a wall-clock time in Europe/Warsaw. The second correction
+ * covers the hour in which Poland changes its offset.
+ */
+export function wallTimeToUtc(year, month, day, hour = 0, minute = 0, second = 0) {
+  const naive = Date.UTC(year, month - 1, day, hour, minute, second);
+  let offset = zoneOffsetAt(naive);
+  let utc = naive - offset;
+  const corrected = zoneOffsetAt(utc);
+  if (corrected !== offset) {
+    offset = corrected;
+    utc = naive - offset;
+  }
+  return utc;
+}
+
+/** Warsaw calendar date (`YYYY-MM-DD`) containing the instant. */
+export function localDateKey(ms) {
+  const parts = localParts(ms);
+  return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
 }
 
 function isValidDateKey(key) {
@@ -168,19 +232,15 @@ export function nextTransition(ms, offDays = EMPTY_OFF_DAYS) {
   return cursor;
 }
 
-function localDateKey(date) {
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-}
-
 /**
- * Local calendar day containing `ms`, with peak intervals clipped to it.
- * Boundaries are walked on UTC hour boundaries, never fixed steps, so
- * half-hour time zones do not lose or shift an interval.
+ * Warsaw calendar day containing `ms`, with peak intervals clipped to it.
+ * Boundaries are walked on UTC hour boundaries, never fixed steps, so a
+ * daylight-saving change does not lose or shift an interval.
  */
 export function localDay(ms, offDays = EMPTY_OFF_DAYS) {
-  const date = new Date(ms);
-  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const end = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+  const parts = localParts(ms);
+  const start = wallTimeToUtc(parts.year, parts.month, parts.day);
+  const end = wallTimeToUtc(parts.year, parts.month, parts.day + 1);
 
   const intervals = [];
   let current = isPeakAt(start, offDays);
@@ -199,24 +259,16 @@ export function localDay(ms, offDays = EMPTY_OFF_DAYS) {
   }
   if (current) intervals.push({ start: intervalStart, end });
 
-  return { dateKey: localDateKey(date), start, end, intervals };
+  return { dateKey: localDateKey(ms), start, end, intervals };
 }
 
-/** The local day containing `ms` plus the following `count - 1` local days. */
+/** The Warsaw day containing `ms` plus the following `count - 1` days. */
 export function localDays(ms, offDays = EMPTY_OFF_DAYS, count = 7) {
-  const base = new Date(ms);
+  const parts = localParts(ms);
   const days = [];
   for (let i = 0; i < count; i += 1) {
-    // Noon sidesteps time zones whose DST transition lands on midnight.
-    const noon = new Date(
-      base.getFullYear(),
-      base.getMonth(),
-      base.getDate() + i,
-      12,
-      0,
-      0,
-      0,
-    ).getTime();
+    // Noon sidesteps the hour in which Poland changes its offset.
+    const noon = wallTimeToUtc(parts.year, parts.month, parts.day + i, 12);
     days.push(localDay(noon, offDays));
   }
   return days;
@@ -238,35 +290,42 @@ export function formatCountdown(ms) {
   return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`;
 }
 
-/** `HH:MM` in local time, 24-hour cycle. */
-export function formatLocalTime(ms, locale = 'en') {
+/** `HH:MM` in Warsaw time, 24-hour cycle. */
+export function formatLocalTime(ms, locale = UI_LOCALE) {
   let formatter;
   try {
-    formatter = new Intl.DateTimeFormat(locale || 'en', {
+    formatter = new Intl.DateTimeFormat(locale || UI_LOCALE, {
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
+      timeZone: LOCAL_TIME_ZONE,
     });
   } catch {
-    formatter = new Intl.DateTimeFormat('en', {
+    formatter = new Intl.DateTimeFormat('en-GB', {
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
+      timeZone: LOCAL_TIME_ZONE,
     });
   }
   return formatter.format(new Date(ms));
 }
 
-/** Short weekday plus two-digit day number, for example `Tue 01`. */
-export function formatLocalWeekday(ms, locale = 'en') {
+/** Short Polish weekday plus two-digit day number, for example `śr. 25`. */
+export function formatLocalWeekday(ms, locale = UI_LOCALE) {
   let formatter;
   try {
-    formatter = new Intl.DateTimeFormat(locale || 'en', {
+    formatter = new Intl.DateTimeFormat(locale || UI_LOCALE, {
       weekday: 'short',
       day: '2-digit',
+      timeZone: LOCAL_TIME_ZONE,
     });
   } catch {
-    formatter = new Intl.DateTimeFormat('en', { weekday: 'short', day: '2-digit' });
+    formatter = new Intl.DateTimeFormat('en-GB', {
+      weekday: 'short',
+      day: '2-digit',
+      timeZone: LOCAL_TIME_ZONE,
+    });
   }
   const parts = formatter.formatToParts(new Date(ms));
   const weekday = parts.find((part) => part.type === 'weekday')?.value ?? '';
@@ -274,11 +333,28 @@ export function formatLocalWeekday(ms, locale = 'en') {
   return `${weekday} ${day}`.trim();
 }
 
-/** `20:00–23:00` in local time. */
+/** Full Polish weekday name, used when a transition lands on another day. */
+export function formatLocalWeekdayLong(ms, locale = UI_LOCALE) {
+  let formatter;
+  try {
+    formatter = new Intl.DateTimeFormat(locale || UI_LOCALE, {
+      weekday: 'long',
+      timeZone: LOCAL_TIME_ZONE,
+    });
+  } catch {
+    formatter = new Intl.DateTimeFormat('en-GB', {
+      weekday: 'long',
+      timeZone: LOCAL_TIME_ZONE,
+    });
+  }
+  return formatter.format(new Date(ms));
+}
+
+/** `20:00–23:00` in Warsaw time. */
 export function formatLocalDuration(interval) {
-  const start = new Date(interval.start);
-  const end = new Date(interval.end);
-  return `${pad2(start.getHours())}:${pad2(start.getMinutes())}–${pad2(end.getHours())}:${pad2(end.getMinutes())}`;
+  const start = localParts(interval.start);
+  const end = localParts(interval.end);
+  return `${pad2(start.hour)}:${pad2(start.minute)}–${pad2(end.hour)}:${pad2(end.minute)}`;
 }
 
 // USD per 1M tokens. Off-peak is exactly half of peak.

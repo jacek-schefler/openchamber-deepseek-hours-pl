@@ -3,16 +3,20 @@ import { applyHostReady } from '@openchamber/sdk/ui';
 import {
   PRICES,
   PRICES_VERIFIED,
+  UI_LOCALE,
   beijingDateKey,
   formatCountdown,
   formatLocalDuration,
   formatLocalTime,
   formatLocalWeekday,
+  formatLocalWeekdayLong,
   isHttpUrl,
   isPeakAt,
+  localDateKey,
   localDay,
   localDays,
   nextTransition,
+  wallTimeToUtc,
 } from './schedule.js';
 import { loadCalendar } from './calendar.js';
 
@@ -32,6 +36,18 @@ let refreshTimer = null;
 
 const REFRESH_OK_MS = 6 * 60 * 60 * 1000;
 const REFRESH_RETRY_MS = 60 * 1000;
+
+// Polish weekday names arrive in the nominative; a date "on Wednesday" needs
+// the accusative, and "we" instead of "w" before a word starting with "w".
+const WEEKDAY_ACCUSATIVE = {
+  poniedziałek: 'poniedziałek',
+  wtorek: 'wtorek',
+  środa: 'środę',
+  czwartek: 'czwartek',
+  piątek: 'piątek',
+  sobota: 'sobotę',
+  niedziela: 'niedzielę',
+};
 
 function emptyCalendar() {
   return {
@@ -60,19 +76,28 @@ function currentYearUsable(result, now) {
 
 function dateKeyToMs(key) {
   const [year, month, day] = key.split('-').map(Number);
-  return new Date(year, month - 1, day).getTime();
+  return wallTimeToUtc(year, month, day, 12);
 }
 
 function formatCalendarDate(ms) {
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(UI_LOCALE, {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Europe/Warsaw',
   }).format(new Date(ms));
 }
 
 function formatPrice(value) {
   return value >= 0.1 ? `$${value.toFixed(2)}` : `$${value.toFixed(3)}`;
+}
+
+function hoursLabel(count) {
+  const lastTwo = count % 100;
+  const last = count % 10;
+  if (last === 1 && lastTwo !== 11) return `${count} godzina`;
+  if (last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14)) return `${count} godziny`;
+  return `${count} godzin`;
 }
 
 function clamp(value, min, max) {
@@ -87,23 +112,25 @@ function nowMarkerLeft(now, day) {
 function daylineText(day, now) {
   const holiday = calendar.offDays.has(beijingDateKey(now));
   if (day.intervals.length === 0) {
-    return holiday ? 'Holiday · off-peak all day' : 'Today · off-peak all day';
+    return holiday ? 'Święto · poza szczytem cały dzień' : 'Dziś · poza szczytem cały dzień';
   }
-  return `Today · ${day.intervals.map(formatLocalDuration).join(' · ')}`;
+  return `Dziś · ${day.intervals.map(formatLocalDuration).join(' · ')}`;
 }
 
 function ribbonTitle(day) {
-  if (day.intervals.length === 0) return 'Off-peak all day.';
-  return `Peak today: ${day.intervals.map(formatLocalDuration).join(', ')} local. Off-peak otherwise.`;
+  if (day.intervals.length === 0) return 'Poza szczytem cały dzień.';
+  return `Szczyt dziś: ${day.intervals.map(formatLocalDuration).join(', ')} czasu lokalnego. Poza tym poza szczytem.`;
 }
 
 function relativeDay(now, transition) {
   const today = localDay(now, calendar.offDays);
   const target = localDay(transition, calendar.offDays);
-  if (target.dateKey === today.dateKey) return 'today';
+  if (target.dateKey === today.dateKey) return 'dziś';
   const tomorrow = localDay(today.end + 1000, calendar.offDays);
-  if (target.dateKey === tomorrow.dateKey) return 'tomorrow';
-  return `on ${formatLocalWeekday(transition, context?.locale ?? 'en')}`;
+  if (target.dateKey === tomorrow.dateKey) return 'jutro';
+  const weekday = formatLocalWeekdayLong(transition);
+  const preposition = weekday.startsWith('w') ? 'we' : 'w';
+  return `${preposition} ${WEEKDAY_ACCUSATIVE[weekday] ?? weekday}`;
 }
 
 async function loadCalendarData(force) {
@@ -138,13 +165,13 @@ async function loadCalendarData(force) {
       const ok = currentYearUsable(result, now);
       void host.toast({
         kind: ok ? 'success' : 'error',
-        message: ok ? 'Holiday calendar refreshed' : 'Holiday calendar refresh failed',
+        message: ok ? 'Kalendarz świąt odświeżony' : 'Nie udało się odświeżyć kalendarza',
       });
     }
   } catch {
     calendarLoaded = true;
     if (force) {
-      void host.toast({ kind: 'error', message: 'Holiday calendar refresh failed' });
+      void host.toast({ kind: 'error', message: 'Nie udało się odświeżyć kalendarza' });
     }
   } finally {
     calendarBusy = false;
@@ -219,7 +246,7 @@ function mountStatus() {
     </div>
     <div class="dh-dayline">
       <span class="dh-dayline-text"></span>
-      <span class="dh-warn" hidden title="Holiday calendar unavailable — showing Mon–Fri peak hours only" aria-label="Holiday calendar unavailable — showing Mon–Fri peak hours only">!</span>
+      <span class="dh-warn" hidden title="Kalendarz świąt niedostępny — pokazuję tylko szczyty pon–pt" aria-label="Kalendarz świąt niedostępny — pokazuję tylko szczyty pon–pt">!</span>
     </div>`;
   root.append(el);
 
@@ -261,12 +288,12 @@ function mountStatus() {
 
       refs.state.classList.toggle('is-peak', peak);
       refs.state.classList.toggle('is-off', !peak);
-      const stateLabel = peak ? 'Peak' : 'Off-peak';
+      const stateLabel = peak ? 'Szczyt' : 'Poza szczytem';
       if (refs.stateText.textContent !== stateLabel) {
         refs.stateText.textContent = stateLabel;
       }
-      refs.mult.textContent = peak ? '2× off-peak' : '50% off';
-      refs.nextLabel.textContent = peak ? 'Off-peak in' : 'Peak in';
+      refs.mult.textContent = peak ? '2× poza szczytem' : '50% taniej';
+      refs.nextLabel.textContent = peak ? 'Poza szczytem za' : 'Szczyt za';
       refs.countdown.textContent = formatCountdown(transition - now);
 
       const title = ribbonTitle(day);
@@ -280,9 +307,9 @@ function mountStatus() {
 
       refs.now.style.left = nowMarkerLeft(now, day);
       if (!calendarLoaded) {
-        refs.dayline.textContent = 'Loading holiday calendar…';
+        refs.dayline.textContent = 'Ładowanie kalendarza świąt…';
       } else if (!currentYearUsable(calendar, now)) {
-        refs.dayline.textContent = 'Mon–Fri only · no calendar';
+        refs.dayline.textContent = 'Tylko pon–pt · brak kalendarza';
       } else {
         refs.dayline.textContent = daylineText(day, now);
       }
@@ -300,9 +327,9 @@ function buildPriceTable() {
   const thead = document.createElement('thead');
   const headRow = document.createElement('tr');
   for (const [label, className] of [
-    ['Prices per 1M tokens', ''],
-    ['Peak', 'dh-price-peak'],
-    ['Off', 'dh-price-off'],
+    ['Ceny za 1M tokenów', ''],
+    ['Szczyt', 'dh-price-peak'],
+    ['Poza szczytem', 'dh-price-off'],
   ]) {
     const th = document.createElement('th');
     th.textContent = label;
@@ -314,9 +341,9 @@ function buildPriceTable() {
 
   const tbody = document.createElement('tbody');
   const items = [
-    ['Cache miss input', 'cacheMiss'],
-    ['Cache hit input', 'cacheHit'],
-    ['Output', 'output'],
+    ['Wejście (bez cache)', 'cacheMiss'],
+    ['Wejście (cache)', 'cacheHit'],
+    ['Wyjście', 'output'],
   ];
   for (const [model, prices] of Object.entries(PRICES)) {
     const modelRow = document.createElement('tr');
@@ -349,12 +376,12 @@ function buildPriceCards() {
   const cards = document.createElement('div');
   cards.className = 'dh-cards';
   const items = [
-    ['Cache miss input', 'cacheMiss'],
-    ['Cache hit input', 'cacheHit'],
-    ['Output', 'output'],
+    ['Wejście (bez cache)', 'cacheMiss'],
+    ['Wejście (cache)', 'cacheHit'],
+    ['Wyjście', 'output'],
   ];
 
-  for (const [tone, label] of [['peak', 'Peak'], ['off', 'Off']]) {
+  for (const [tone, label] of [['peak', 'Szczyt'], ['off', 'Poza szczytem']]) {
     const card = document.createElement('div');
     card.className = `dh-price-card dh-price-card-${tone}`;
     const head = document.createElement('div');
@@ -398,7 +425,7 @@ function mountFull() {
       <div class="dh-transition"></div>
     </header>
     <section class="dh-section">
-      <div class="dh-section-head"><span class="dh-hours-label">24 hours</span><span class="dh-timeline-date"></span></div>
+      <div class="dh-section-head"><span class="dh-hours-label">24 godziny</span><span class="dh-timeline-date"></span></div>
       <div class="dh-timeline" role="img">
         <div class="dh-timeline-track">
           <div class="dh-timeline-peaks"></div>
@@ -408,8 +435,8 @@ function mountFull() {
       </div>
     </section>
     <section class="dh-section">
-      <div class="dh-section-head"><span>Next 7 days</span></div>
-      <div class="dh-days-note">Peak weekdays follow UTC; times are local.</div>
+      <div class="dh-section-head"><span>Kolejne 7 dni</span></div>
+      <div class="dh-days-note">Szczyt w dni robocze według UTC; godziny w strefie Europe/Warsaw.</div>
       <div class="dh-days"></div>
     </section>
     <section class="dh-section dh-prices">
@@ -419,7 +446,7 @@ function mountFull() {
     </section>
     <footer class="dh-footer">
       <div class="dh-source-line"></div>
-      <button type="button" class="dh-refresh" data-action="refresh">Refresh</button>
+      <button type="button" class="dh-refresh" data-action="refresh">Odśwież</button>
     </footer>
     <div class="dh-notes"></div>`;
   root.append(el);
@@ -449,12 +476,12 @@ function mountFull() {
   refs.tableWrap.append(buildPriceTable());
   refs.cardsWrap.append(buildPriceCards());
 
-  const priceNote = document.createTextNode(`Prices verified ${formatCalendarDate(dateKeyToMs(PRICES_VERIFIED))} · `);
+  const priceNote = document.createTextNode(`Ceny zweryfikowane ${formatCalendarDate(dateKeyToMs(PRICES_VERIFIED))} · `);
   const pricingLink = document.createElement('button');
   pricingLink.type = 'button';
   pricingLink.className = 'dh-link';
   pricingLink.dataset.action = 'pricing';
-  pricingLink.textContent = 'DeepSeek pricing ↗';
+  pricingLink.textContent = 'Cennik DeepSeek ↗';
   refs.priceNote.append(priceNote, pricingLink);
 
   el.addEventListener('click', (event) => {
@@ -478,25 +505,21 @@ function mountFull() {
   const paintTimeline = (day) => {
     refs.peaks.replaceChildren();
     const span = day.end - day.start;
-    refs.hoursLabel.textContent = `${Math.round(span / 3600000)} hours`;
+    refs.hoursLabel.textContent = hoursLabel(Math.round(span / 3600000));
     for (const interval of day.intervals) {
       const block = document.createElement('span');
       block.className = 'dh-timeline-block';
       block.style.left = `${((interval.start - day.start) / span) * 100}%`;
       block.style.width = `${((interval.end - interval.start) / span) * 100}%`;
-      block.title = `Peak ${formatLocalDuration(interval)} local`;
+      block.title = `Szczyt ${formatLocalDuration(interval)} czasu lokalnego`;
       refs.peaks.append(block);
     }
 
     refs.ticks.replaceChildren();
-    const base = new Date(day.start);
+    const [year, month, date] = localDateKey(day.start).split('-').map(Number);
     const marks = [0, 6, 12, 18].map((hour) => ({
       hour,
-      at: clamp(
-        new Date(base.getFullYear(), base.getMonth(), base.getDate(), hour).getTime(),
-        day.start,
-        day.end,
-      ),
+      at: clamp(wallTimeToUtc(year, month, date, hour), day.start, day.end),
     }));
     marks.push({ hour: null, at: day.end });
     for (const mark of marks) {
@@ -511,7 +534,7 @@ function mountFull() {
         : String(mark.hour).padStart(2, '0');
       refs.ticks.append(tick);
     }
-    refs.timelineDate.textContent = formatLocalWeekday(day.start + (day.end - day.start) / 2, context?.locale ?? 'en');
+    refs.timelineDate.textContent = formatLocalWeekday(day.start + (day.end - day.start) / 2);
   };
 
   const paintDays = (now) => {
@@ -528,7 +551,7 @@ function mountFull() {
 
       const label = document.createElement('span');
       label.className = 'dh-day-label';
-      label.textContent = formatLocalWeekday(day.start + (day.end - day.start) / 2, context?.locale ?? 'en');
+      label.textContent = formatLocalWeekday(day.start + (day.end - day.start) / 2);
       row.append(label);
 
       const windows = document.createElement('span');
@@ -539,7 +562,7 @@ function mountFull() {
         const dot = document.createElement('span');
         dot.className = 'dh-dot dh-dot-off';
         dot.setAttribute('aria-hidden', 'true');
-        off.append(dot, document.createTextNode('off-peak all day'));
+        off.append(dot, document.createTextNode('poza szczytem cały dzień'));
         windows.append(off);
       } else {
         for (const interval of day.intervals) {
@@ -561,18 +584,18 @@ function mountFull() {
     const usable = Boolean(entry) && entry.status !== 'missing' && entry.notPublished !== true;
 
     if (!calendarLoaded) {
-      refs.sourceLine.append(document.createTextNode('Calendar: loading…'));
+      refs.sourceLine.append(document.createTextNode('Kalendarz: ładowanie…'));
     } else if (!usable) {
       refs.sourceLine.append(
-        document.createTextNode('Calendar unavailable — Mon–Fri only'),
+        document.createTextNode('Kalendarz niedostępny — tylko pon–pt'),
       );
     } else {
       const datasetLabel = entry.dataset === 'chinese-days'
-        ? 'Calendar: chinese-days backup'
-        : 'Calendar: official State Council schedule';
+        ? 'Kalendarz: zapasowy chinese-days'
+        : 'Kalendarz: oficjalny harmonogram Rady Państwa';
       refs.sourceLine.append(document.createTextNode(
         entry.fetchedAt
-          ? `${datasetLabel} · fetched ${formatCalendarDate(entry.fetchedAt)}`
+          ? `${datasetLabel} · pobrano ${formatCalendarDate(entry.fetchedAt)}`
           : datasetLabel,
       ));
 
@@ -584,7 +607,7 @@ function mountFull() {
         link.className = 'dh-link';
         link.dataset.action = 'source';
         link.dataset.url = sourceUrl;
-        link.textContent = 'source ↗';
+        link.textContent = 'źródło ↗';
         refs.sourceLine.append(link);
       }
     }
@@ -593,29 +616,29 @@ function mountFull() {
     if (!calendarLoaded) {
       const note = document.createElement('div');
       note.className = 'dh-note';
-      note.textContent = 'Loading holiday calendar…';
+      note.textContent = 'Ładowanie kalendarza świąt…';
       refs.notes.append(note);
     } else if (!usable) {
       const note = document.createElement('div');
       note.className = 'dh-note is-warn';
-      note.textContent = 'Holiday calendar unavailable — showing Mon–Fri peak hours only';
+      note.textContent = 'Kalendarz świąt niedostępny — pokazuję tylko godziny szczytu pon–pt';
       refs.notes.append(note);
     } else if (calendar.stale) {
       const note = document.createElement('div');
       note.className = 'dh-note';
-      note.textContent = 'Showing a cached calendar';
+      note.textContent = 'Pokazuję zapisany kalendarz';
       refs.notes.append(note);
     }
     const nextEntry = calendar.entries.find((item) => item.year === year + 1);
     if (nextEntry?.notPublished) {
       const note = document.createElement('div');
       note.className = 'dh-note';
-      note.textContent = `${year + 1} calendar not published yet`;
+      note.textContent = `Kalendarz na ${year + 1} jeszcze nieopublikowany`;
       refs.notes.append(note);
     } else if (nextEntry?.status === 'missing') {
       const note = document.createElement('div');
       note.className = 'dh-note';
-      note.textContent = "Next year's calendar unavailable";
+      note.textContent = 'Kalendarz na przyszły rok niedostępny';
       refs.notes.append(note);
     }
   };
@@ -633,16 +656,16 @@ function mountFull() {
 
       refs.pill.classList.toggle('is-peak', peak);
       refs.pill.classList.toggle('is-off', !peak);
-      const pillLabel = peak ? 'PEAK' : 'OFF-PEAK';
+      const pillLabel = peak ? 'SZCZYT' : 'POZA SZCZYTEM';
       if (refs.pillText.textContent !== pillLabel) {
         refs.pillText.textContent = pillLabel;
       }
-      refs.mult.textContent = peak ? '2× off-peak' : '50% of peak';
-      refs.nextLabel.textContent = peak ? 'Off-peak prices start in' : 'Peak prices start in';
+      refs.mult.textContent = peak ? '2× poza szczytem' : '50% ceny szczytu';
+      refs.nextLabel.textContent = peak ? 'Ceny poza szczytem od' : 'Ceny szczytu od';
       refs.countdown.textContent = formatCountdown(transition - now);
-      refs.transition.textContent = `at ${formatLocalTime(transition, context?.locale ?? 'en')} local · ${relativeDay(now, transition)}`;
+      refs.transition.textContent = `o ${formatLocalTime(transition)} czasu lokalnego · ${relativeDay(now, transition)}`;
 
-      const locale = context?.locale ?? 'en';
+      const locale = UI_LOCALE;
       const structural = force === true
         || day.dateKey !== lastDayKey
         || calendarStamp !== lastStamp
@@ -661,7 +684,7 @@ function mountFull() {
       const labelTitle = ribbonTitle(day);
       refs.timeline.setAttribute(
         'aria-label',
-        `${labelTitle} Now ${formatLocalTime(now, locale)}.`,
+        `${labelTitle} Teraz ${formatLocalTime(now)}.`,
       );
     },
   };

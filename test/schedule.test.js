@@ -4,18 +4,22 @@ import { readFileSync } from 'node:fs';
 
 import {
   PEAK_WINDOWS_UTC,
+  UI_LOCALE,
   beijingDateKey,
   formatCountdown,
   formatLocalDuration,
   formatLocalTime,
   formatLocalWeekday,
+  formatLocalWeekdayLong,
   isHttpUrl,
   isPeakAt,
+  localDateKey,
   localDay,
   localDays,
   nextTransition,
   parseCalendar,
   parseChineseDays,
+  wallTimeToUtc,
 } from '../src/schedule.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -74,34 +78,54 @@ test('next transition after the 2027 Spring Festival break is Feb 15 01:00 UTC',
   );
 });
 
-test('Toronto local day clips both UTC peak windows correctly', () => {
-  assert.equal(new Date(utc('2026-11-25T16:00:00Z')).getTimezoneOffset(), 300);
+test('the Warsaw day clips both UTC peak windows correctly', () => {
   const day = localDay(utc('2026-11-25T16:00:00Z'), EMPTY);
   assert.equal(day.dateKey, '2026-11-25');
+  assert.equal(day.start, utc('2026-11-24T23:00:00Z'));
+  assert.equal(day.end, utc('2026-11-25T23:00:00Z'));
   assert.deepEqual(day.intervals, [
+    { start: utc('2026-11-25T01:00:00Z'), end: utc('2026-11-25T04:00:00Z') },
     { start: utc('2026-11-25T06:00:00Z'), end: utc('2026-11-25T10:00:00Z') },
-    { start: utc('2026-11-26T01:00:00Z'), end: utc('2026-11-26T04:00:00Z') },
   ]);
-  assert.deepEqual(day.intervals.map(formatLocalDuration), ['01:00–05:00', '20:00–23:00']);
+  assert.deepEqual(day.intervals.map(formatLocalDuration), ['02:00–05:00', '07:00–11:00']);
 });
 
-test('a half-hour time zone keeps both intervals', () => {
+test('the device time zone never changes the Warsaw rendering', () => {
   const previous = process.env.TZ;
-  process.env.TZ = 'Asia/Kolkata';
   try {
-    const day = localDay(utc('2026-11-25T12:00:00Z'), EMPTY);
-    assert.equal(day.dateKey, '2026-11-25');
-    assert.deepEqual(day.intervals.map(formatLocalDuration), ['06:30–09:30', '11:30–15:30']);
-    assert.deepEqual(day.intervals, [
-      { start: utc('2026-11-25T01:00:00Z'), end: utc('2026-11-25T04:00:00Z') },
-      { start: utc('2026-11-25T06:00:00Z'), end: utc('2026-11-25T10:00:00Z') },
-    ]);
+    for (const zone of ['America/Toronto', 'Asia/Kolkata', 'UTC', 'Pacific/Auckland']) {
+      process.env.TZ = zone;
+      const day = localDay(utc('2026-11-25T12:00:00Z'), EMPTY);
+      assert.equal(day.dateKey, '2026-11-25', zone);
+      assert.deepEqual(day.intervals.map(formatLocalDuration), ['02:00–05:00', '07:00–11:00'], zone);
+      assert.equal(formatLocalTime(utc('2026-11-25T16:00:00Z')), '17:00', zone);
+    }
   } finally {
     process.env.TZ = previous;
   }
 });
 
-test('localDays returns seven consecutive local days', () => {
+test('wall-clock times resolve in Warsaw under both offsets', () => {
+  assert.equal(wallTimeToUtc(2026, 11, 25), utc('2026-11-24T23:00:00Z'));
+  assert.equal(wallTimeToUtc(2026, 6, 25), utc('2026-06-24T22:00:00Z'));
+  assert.equal(localDateKey(utc('2026-06-24T22:30:00Z')), '2026-06-25');
+});
+
+test('a daylight-saving change keeps the Warsaw day intact', () => {
+  const spring = localDay(utc('2026-03-29T12:00:00Z'), EMPTY);
+  assert.equal(spring.dateKey, '2026-03-29');
+  assert.equal(spring.start, utc('2026-03-28T23:00:00Z'));
+  assert.equal(spring.end, utc('2026-03-29T22:00:00Z'));
+  assert.equal(spring.end - spring.start, 23 * HOUR);
+
+  const autumn = localDay(utc('2026-10-25T12:00:00Z'), EMPTY);
+  assert.equal(autumn.dateKey, '2026-10-25');
+  assert.equal(autumn.start, utc('2026-10-24T22:00:00Z'));
+  assert.equal(autumn.end, utc('2026-10-25T23:00:00Z'));
+  assert.equal(autumn.end - autumn.start, 25 * HOUR);
+});
+
+test('localDays returns seven consecutive Warsaw days', () => {
   const days = localDays(utc('2026-11-25T16:00:00Z'), EMPTY, 7);
   assert.equal(days.length, 7);
   assert.deepEqual(days.map((day) => day.dateKey), [
@@ -114,7 +138,7 @@ test('localDays returns seven consecutive local days', () => {
     '2026-12-01',
   ]);
   assert.deepEqual(days[3].intervals, []);
-  assert.deepEqual(days[6].intervals.map(formatLocalDuration), ['01:00–05:00', '20:00–23:00']);
+  assert.deepEqual(days[6].intervals.map(formatLocalDuration), ['02:00–05:00', '07:00–11:00']);
 });
 
 test('countdown formatting switches at 24 hours and clamps at zero', () => {
@@ -126,11 +150,14 @@ test('countdown formatting switches at 24 hours and clamps at zero', () => {
   assert.equal(formatCountdown(10 * 24 * HOUR + 5 * HOUR + 30 * 60 * 1000), '10d 05h 30m');
 });
 
-test('local time helpers use a 24-hour cycle and two-digit day numbers', () => {
+test('Polish locale is the default for Warsaw time and weekday labels', () => {
+  assert.equal(UI_LOCALE, 'pl-PL');
   const timestamp = utc('2026-11-25T16:00:00Z');
-  assert.equal(formatLocalTime(timestamp, 'en-GB'), '11:00');
-  assert.equal(formatLocalWeekday(timestamp, 'en-GB'), 'Wed 25');
-  assert.equal(formatLocalWeekday(utc('2026-12-01T16:00:00Z'), 'en-GB'), 'Tue 01');
+  assert.equal(formatLocalTime(timestamp), '17:00');
+  assert.equal(formatLocalWeekday(timestamp), 'śr. 25');
+  assert.equal(formatLocalWeekdayLong(timestamp), 'środa');
+  assert.equal(formatLocalTime(utc('2026-12-01T16:00:00Z')), '17:00');
+  assert.equal(formatLocalWeekday(utc('2026-12-01T16:00:00Z')), 'wt. 01');
 });
 
 test('parseCalendar keeps only official off days and the paper link', () => {

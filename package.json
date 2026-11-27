@@ -1,24 +1,25 @@
 {
-  "name": "@azamai/deepseek-hours",
-  "version": "0.1.0",
+  "name": "@jacek-schefler/deepseek-hours-pl",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=2.8.0"
+      "openchamber": ">=2.8.1"
     },
+    "id": "deepseek-hours-pl",
     "contributes": {
       "panel": {
-        "id": "deepseek-hours",
-        "name": "DeepSeek API Hours",
+        "id": "deepseek-hours-pl",
+        "name": "DeepSeek API Hours PL",
         "icon": "time",
         "entry": "panel/index.html",
         "mobile": true
       },
       "statusSection": {
         "entry": "status/index.html",
-        "title": "DeepSeek API",
+        "title": "DeepSeek API PL",
         "height": 104,
         "defaultExpanded": true
       },
@@ -31,16 +32,16 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "TZ=America/Toronto node --test test/*.test.js"
+    "test": "node --test test/*.test.js"
   },
   "devDependencies": {
-    "@openchamber/sdk": "2.8.0",
+    "@openchamber/sdk": "2.8.1",
     "esbuild": "^0.25.0"
   },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/AlessandroZamai/openchamber-deepseek-hours.git"
+    "url": "git+https://github.com/jacek-schefler/openchamber-deepseek-hours-pl.git"
   },
-  "homepage": "https://github.com/AlessandroZamai/openchamber-deepseek-hours#readme"
+  "homepage": "https://github.com/jacek-schefler/openchamber-deepseek-hours-pl#readme"
 }
